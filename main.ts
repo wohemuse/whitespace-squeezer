@@ -20,6 +20,13 @@
 // chunk boundary because there are no chunks. One pass, O(n) time, no
 // regular expression (a regex that re-scans a 200,000-character run is
 // quadratic), output never longer than the input.
+//
+// Speed: the space a blank run may owe is written the moment the run is
+// seen, so the hot path for an ordinary byte is a single store with no
+// test for a pending space. A space can only stand in the output where a
+// non-blank character follows it on the same line, so a space found just
+// before a line end, or at the very end of the file, is necessarily that
+// speculative one and is erased by stepping the write position back.
 
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -41,31 +48,30 @@ const buf: Buffer = readFileSync(join(inputDir, inName));
 // The output is never longer than the input: a run of blanks becomes at
 // most one space, and leading/trailing runs disappear.
 const out: Buffer = Buffer.allocUnsafe(buf.length);
+const n: number = buf.length;
 let w: number = 0;
 let atLineStart: boolean = true;
-let pendingSpace: boolean = false;
 
-for (let i: number = 0; i < buf.length; i++) {
+for (let i: number = 0; i < n; i++) {
   const b: number = buf[i];
   if (b === SPACE || b === TAB) {
-    // A blank inside a line: remember it, write one space only if a
-    // non-blank character follows on the same line. At a line start it
-    // is dropped outright.
-    if (!atLineStart) pendingSpace = true;
+    // Inside a line, a blank run owes one space: write it now, once per
+    // run. At a line start the run is dropped outright.
+    if (!atLineStart && out[w - 1] !== SPACE) out[w++] = SPACE;
   } else if (b === LF) {
-    // A run at the end of a line is dropped: the pending space dies here.
-    pendingSpace = false;
+    // A space just before a line end can only be the speculative one
+    // from a trailing run: erase it.
+    if (out[w - 1] === SPACE) w--;
     out[w++] = LF;
     atLineStart = true;
   } else {
-    if (pendingSpace) {
-      out[w++] = SPACE;
-      pendingSpace = false;
-    }
     out[w++] = b;
     atLineStart = false;
   }
 }
+// Same at the end of the file: a trailing run with no LF after it leaves
+// a speculative space as the last byte.
+if (out[w - 1] === SPACE) w--;
 
 mkdirSync(outputDir, { recursive: true });
 writeFileSync(join(outputDir, outName), out.subarray(0, w));
